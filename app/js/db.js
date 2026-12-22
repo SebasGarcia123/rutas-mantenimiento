@@ -10,8 +10,9 @@
   const ck = (r) => { if (r.error) throw new Error(r.error.message); return r.data; };
 
   /* --- filas <-> objetos de la app --- */
-  const cliToRow = (c) => ({ codigo_persat: c.codigo, x: c.x, y: c.y, nombre: c.nombre, dias_cerrados: c.diasCerrados || '', horario: c.horario || '', inhabilitado: !!c.inhabilitado });
-  const rowToCli = (r) => ({ codigo: r.codigo_persat, x: r.x, y: r.y, nombre: r.nombre, diasCerrados: r.dias_cerrados || '', horario: r.horario || '', inhabilitado: !!r.inhabilitado });
+  // "antiguo" no se escribe al importar: solo lo marca "Cerrar ciclo" (ver cerrarCiclo) y el Excel nuevo no lo pisa
+  const cliToRow = (c) => ({ codigo_persat: c.codigo, x: c.x, y: c.y, nombre: c.nombre, dias_cerrados: c.diasCerrados || '', horario: c.horario || '', inhabilitado: !!c.inhabilitado, tipo_cliente: c.tipoCliente || 'AQA' });
+  const rowToCli = (r) => ({ codigo: r.codigo_persat, x: r.x, y: r.y, nombre: r.nombre, diasCerrados: r.dias_cerrados || '', horario: r.horario || '', inhabilitado: !!r.inhabilitado, tipoCliente: r.tipo_cliente || 'AQA', antiguo: !!r.antiguo });
   const pedToRow = (p) => ({
     codigo_persat: p.codigo, tipo_ruta: p.tipoRuta, num_ruta: p.numRuta, tipo_mantenimiento: p.tipoMant, zona: p.zona,
     orden: p.orden, fecha_programada: p.fechaProgramada, obs: p.obs || '', estado: p.estado || 'Pendiente',
@@ -31,13 +32,17 @@
       return out.map(rowToCli);
     },
     async upsertClientes(list) {
-      const rows = list.map(cliToRow);
-      try { for (const c of chunk(rows, 500)) ck(await sb.from('clientes').upsert(c)); }
-      catch (e) {
-        // si la columna 'inhabilitado' todavia no existe en Supabase, se guarda todo lo demas y se avisa
-        if (!/inhabilitado/i.test(e.message)) throw e;
-        window.DB.faltaColumnaInhabilitado = true;
-        for (const c of chunk(rows.map(({ inhabilitado, ...r }) => r), 500)) ck(await sb.from('clientes').upsert(c));
+      let rows = list.map(cliToRow);
+      window.DB.columnasFaltantes = [];
+      for (;;) {
+        try { for (const c of chunk(rows, 500)) ck(await sb.from('clientes').upsert(c)); return; }
+        catch (e) {
+          // si alguna columna nueva todavia no existe en Supabase, se guarda todo lo demas y se avisa
+          const col = ['inhabilitado', 'tipo_cliente'].find((k) => e.message.includes(k) && k in rows[0]);
+          if (!col) throw e;
+          window.DB.columnasFaltantes.push(col);
+          rows = rows.map((r) => { const o = Object.assign({}, r); delete o[col]; return o; });
+        }
       }
     },
     async getHistorial() {
@@ -68,9 +73,15 @@
       ck(await sb.from('mantenimientos').update(row).eq('codigo_persat', codigo));
     },
     async clearPedidos() { ck(await sb.from('mantenimientos').delete().neq('codigo_persat', '')); },
-    // borra todos los clientes (la lista se vuelve a cargar completa con el proximo Excel); el historial NO
-    // depende de "clientes" en el esquema, asi que esto no lo afecta.
-    async clearClientes() { ck(await sb.from('clientes').delete().neq('codigo_persat', '')); },
+    // Cierre de ciclo: los clientes con mantenimiento pendiente (codigosPendientes) quedan marcados como "antiguos"
+    // y se conservan; el resto de los clientes y todos los pedidos se borran. El historial NO depende de "clientes".
+    // El primer paso falla (sin borrar nada) si la columna "antiguo" todavia no existe en Supabase.
+    async cerrarCiclo(codigosPendientes) {
+      ck(await sb.from('clientes').update({ antiguo: false }).neq('codigo_persat', ''));
+      for (const c of chunk(codigosPendientes, 150)) ck(await sb.from('clientes').update({ antiguo: true }).in('codigo_persat', c));
+      ck(await sb.from('mantenimientos').delete().neq('codigo_persat', ''));
+      ck(await sb.from('clientes').delete().or('antiguo.is.null,antiguo.eq.false'));
+    },
     // borra del historial todo lo anterior a la fecha de corte (formato 'YYYY-MM-DD')
     async podarHistorial(fechaCorte) { ck(await sb.from('historial').delete().lt('fecha', fechaCorte)); },
     // autenticacion
@@ -85,7 +96,7 @@
   const wr = (k, v) => localStorage.setItem(k, JSON.stringify(v));
   const local = {
     async getClientes() { return rd(K.c); },
-    async upsertClientes(list) { const m = new Map(rd(K.c).map((c) => [c.codigo, c])); list.forEach((c) => m.set(c.codigo, c)); wr(K.c, [...m.values()]); },
+    async upsertClientes(list) { const m = new Map(rd(K.c).map((c) => [c.codigo, c])); list.forEach((c) => m.set(c.codigo, Object.assign({}, m.get(c.codigo), c))); wr(K.c, [...m.values()]); },
     async getHistorial() { return rd(K.h); },
     async addHistorial(list) {
       const m = new Map(rd(K.h).map((h) => [h.codigo + '|' + h.fecha, h]));
@@ -100,7 +111,11 @@
     },
     async updatePedido(codigo, patch) { wr(K.p, rd(K.p).map((p) => (p.codigo === codigo ? Object.assign(p, patch) : p))); },
     async clearPedidos() { wr(K.p, []); },
-    async clearClientes() { wr(K.c, []); },
+    async cerrarCiclo(codigosPendientes) {
+      const pend = new Set(codigosPendientes);
+      wr(K.c, rd(K.c).filter((c) => pend.has(c.codigo)).map((c) => Object.assign({}, c, { antiguo: true })));
+      wr(K.p, []);
+    },
     async podarHistorial(fechaCorte) { wr(K.h, rd(K.h).filter((h) => h.fecha >= fechaCorte)); },
     async sesion() { return true; },
     async login() {}, async logout() {}

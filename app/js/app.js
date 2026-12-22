@@ -9,7 +9,13 @@
   /* ---------------- Estado ---------------- */
   const S = { clientes: new Map(), historial: new Map(), pedidos: [], vista: 'ambas', sel: null, selRuta: null };
   const CFG_KEY = 'gp_cfg';
-  const cfgGuardada = () => { try { return JSON.parse(localStorage.getItem(CFG_KEY) || '{}'); } catch (e) { return {}; } };
+  const cfgGuardada = () => {
+    let c = {};
+    try { c = JSON.parse(localStorage.getItem(CFG_KEY) || '{}'); } catch (e) { return {}; }
+    // v2: el ciclo pasa a 3 meses (90 dias); un valor viejo de 60 guardado en este navegador se descarta
+    if (c._v !== 2) { delete c.diasObjetivo; c._v = 2; localStorage.setItem(CFG_KEY, JSON.stringify(c)); }
+    return c;
+  };
   const getCfg = () => {
     const c = Object.assign({}, cfgGuardada());
     if (!c.cicloInicio) c.cicloInicio = hoy();
@@ -36,6 +42,7 @@
     render();
   }
   const ultimos3 = (codigo) => (S.historial.get(codigo) || []).slice(0, 3);
+  const ultimos6 = (codigo) => (S.historial.get(codigo) || []).slice(0, 6); // el motor mira mas atras para saber cuando fue el ultimo Profundo
 
   /* ---------------- Importacion de Excel ---------------- */
   const clave = (s) => R.norm(s).replace(/[^a-z0-9]/g, '');
@@ -72,7 +79,7 @@
     const cLat = find((x) => /^latitud$|^lat$|coordenaday/.test(x.k));
     const cLon = find((x) => /^longitud$|^lon$|coordenadax/.test(x.k));
     const formatoViejo = !!(cLon && clave(cLon) === clave('Coordenada X'));
-    const cNom = find((x) => /nombre|cliente/.test(x.k));
+    const cNom = find((x) => /nombre/.test(x.k)) || find((x) => /cliente/.test(x.k) && !/tipo|nro|numero/.test(x.k));
     const cDias = find((x) => /cerrad/.test(x.k));
     const cHor = find((x) => /horario/.test(x.k));
     // "ULT. MANT" (ultimo mantenimiento) y "FECHA INSTAL." (instalacion): solo se usan como punto de partida
@@ -81,8 +88,20 @@
     const cUlt = find((x) => /^ultmant/.test(x.k));
     const cInst = find((x) => /^fechainstal|^instalacion/.test(x.k));
     const cFechas = H.filter((x) => /(fecha|ultim|mantenim)/.test(x.k) && !/tipo|instal|prox|cambio/.test(x.k) && x.h !== cCod && x.h !== cUlt && x.h !== cInst).map((x) => x.h);
-    const cTipos = H.filter((x) => /tipo/.test(x.k) && !/ruta/.test(x.k)).map((x) => x.h);
+    const cTipos = H.filter((x) => /tipo/.test(x.k) && !/ruta|cliente/.test(x.k)).map((x) => x.h);
     if (!cCod || !cLat || !cLon) return { clientes, historial, errores: ['Faltan columnas obligatorias: ID, Latitud, Longitud.'] };
+    // Tipo de cliente (Hielogic / Office / AQA): columna "Tipo de cliente" o similar; si el encabezado esta vacio (como la
+    // columna C del archivo actual) se reconoce por su contenido. Sin esa columna, todos se toman como AQA.
+    const esTipoCli = (v) => /^(hielogic|office|aqa)/.test(R.norm(v).replace(/[^a-z]/g, ''));
+    let cTipoCli = find((x) => /^tipo(de)?cliente$|^categoria$|^segmento$/.test(x.k));
+    if (!cTipoCli) {
+      let mejor = 0;
+      heads.forEach((h) => {
+        if ([cCod, cNom, cLat, cLon].includes(h)) return;
+        const n = rows.reduce((s, r) => s + (esTipoCli(r[h]) ? 1 : 0), 0);
+        if (n > mejor && n >= rows.length * 0.2) { mejor = n; cTipoCli = h; }
+      });
+    }
     // "Estado de deuda" (o, si no existe esa columna, "ESTADO"): si dice "Inhabilitado" el mantenimiento sale Express con la leyenda "Cliente inhabilitado"
     const cDeuda = find((x) => /^estadodedeuda|^estadodeuda|^deuda/.test(x.k)) || find((x) => /^estado$/.test(x.k));
     const hoyIso = hoy();
@@ -98,7 +117,8 @@
       if (formatoViejo && Math.abs(x) < Math.abs(y)) [x, y] = [y, x]; // formato viejo: X = longitud (~-58), Y = latitud (~-34)
       if (y < -56 || y > -21 || x < -74 || x > -53) { errores.push(`Fila ${fila} (${codigo}): coordenadas fuera de Argentina (lat ${y}, lon ${x}).`); return; }
       const inhabilitado = cDeuda ? R.norm(r[cDeuda]).trim().startsWith('inhabilit') : false;
-      clientes.push({ codigo, x, y, nombre: cNom ? String(r[cNom]).trim() : codigo, diasCerrados: cDias ? String(r[cDias]).trim() : '', horario: cHor ? String(r[cHor]).trim() : '', inhabilitado });
+      const tipoCliente = R.normTipoCliente(cTipoCli ? r[cTipoCli] : '');
+      clientes.push({ codigo, x, y, nombre: cNom ? String(r[cNom]).trim() : codigo, diasCerrados: cDias ? String(r[cDias]).trim() : '', horario: cHor ? String(r[cHor]).trim() : '', inhabilitado, tipoCliente });
       // historial: ultimas 3 fechas; el tipo puede venir en columnas "Tipo" (mismo orden) o dentro del texto de la celda
       const hs = [];
       cFechas.forEach((col, idx) => {
@@ -109,14 +129,14 @@
       // fechas de referencia del Excel (ULT. MANT y FECHA INSTAL.); importar decide cuando usarlas segun el historial de la base
       referencias.push({ codigo, ult: cUlt ? fechaValida(r[cUlt]) : null, inst: cInst ? fechaValida(r[cInst]) : null, conHistArchivo: hs.length > 0 });
     });
-    return { clientes, historial, referencias, errores };
+    return { clientes, historial, referencias, errores, sinTipoCliente: !cTipoCli };
   }
 
   async function importar(file) {
     const buf = await file.arrayBuffer();
     const wb = XLSX.read(buf, { type: 'array' });
     const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval: '', raw: true });
-    const { clientes, historial, referencias, errores } = parseExcel(rows);
+    const { clientes, historial, referencias, errores, sinTipoCliente } = parseExcel(rows);
     if (!clientes.length) { alert(errores.join('\n') || 'No se encontraron clientes.'); return; }
     // Primera vez (cliente sin historial en la base): ULT. MANT; si esa celda esta vacia es un cliente nuevo -> FECHA INSTAL.
     // Desde la segunda vez: se usa el historial de la base y, si el ULT. MANT del Excel es una visita mas reciente que la
@@ -144,11 +164,17 @@
     if (desdeUlt || nuevos) msg += ` ${desdeUlt} con último mantenimiento del Excel, ${nuevos} nuevos (fecha de instalación).`;
     if (actualizados) msg += ` ${actualizados} con un último mantenimiento más reciente que el historial.`;
     if (inhab) msg += ` ${inhab} inhabilitados.`;
-    if (DB.faltaColumnaInhabilitado) alert('Falta correr el SQL de la columna "inhabilitado" en Supabase (ver app/supabase-schema.sql). Los clientes inhabilitados NO se guardaron como tales.');
+    const porTipo = ['Hielogic', 'Office', 'AQA'].map((t) => `${clientes.filter((c) => c.tipoCliente === t).length} ${t}`).join(', ');
+    msg += ` ${porTipo}.`;
+    const faltan = DB.columnasFaltantes || [];
+    if (faltan.length) alert(`Falta correr el SQL de Supabase (ver app/supabase-schema.sql): no existe la columna ${faltan.join(', ')} en la tabla clientes. Esos datos NO se guardaron.`);
     if (errores.length) msg += ` ${errores.length} filas con problemas (ver consola).`;
     if (errores.length) console.warn(errores.join('\n'));
-    toast(msg);
-    mostrarAvisos(errores.length ? [`${errores.length} filas no se importaron:`, ...errores.slice(0, 8), errores.length > 8 ? '…' : ''] : []);
+    toast(msg, 6000);
+    mostrarAvisos([
+      sinTipoCliente ? 'No se encontró la columna de tipo de cliente (Hielogic / Office / AQA): todos se tomaron como AQA.' : '',
+      ...(errores.length ? [`${errores.length} filas no se importaron:`, ...errores.slice(0, 8), errores.length > 8 ? '…' : ''] : [])
+    ]);
     if (!S.pedidos.length || confirm('Ya existen rutas. ¿Recalcular las rutas pendientes con los datos importados?')) await recalcular();
   }
 
@@ -157,13 +183,13 @@
     const realizados = S.pedidos.filter((p) => p.estado === 'Realizado');
     const hechos = new Set(realizados.map((p) => p.codigo));
     const numeroInicial = realizados.length ? Math.max(...realizados.map((p) => p.numRuta)) + 1 : 1;
-    const lista = [...S.clientes.values()].filter((c) => !hechos.has(c.codigo)).map((c) => Object.assign({}, c, { historial: ultimos3(c.codigo) }));
+    const lista = [...S.clientes.values()].filter((c) => !hechos.has(c.codigo)).map((c) => Object.assign({}, c, { historial: ultimos6(c.codigo) }));
     if (!lista.length) { toast('No hay clientes pendientes para rutear.'); return; }
     const out = R.generar(lista, Object.assign(getCfg(), { numeroInicial }));
     await DB.replacePedidos(out.pedidos, true);
     await cargar();
     const r = out.resumen;
-    toast(`Rutas generadas: ${r.rutasAPie} a pie, ${r.rutasCamioneta} en camioneta, ${r.dias} días.`);
+    toast(`Rutas generadas: ${r.rutasAPie} a pie, ${r.rutasCamioneta} en camioneta, ${r.dias} días.` + (r.omitidos ? ` ${r.omitidos} clientes Office omitidos (Profundo reciente).` : ''), 5000);
     mostrarAvisos(out.avisos);
   }
   function mostrarAvisos(list) {
@@ -174,12 +200,16 @@
   function filtrados() {
     const q = R.norm($('fBuscar').value).trim();
     const est = $('fEstado').value, zona = $('fZona').value, tipoRuta = $('fTipoRuta').value;
+    const tipoCli = $('fTipoCliente').value, ant = $('fAntiguo').value;
     const rows = [];
     S.pedidos.forEach((p) => {
       const c = S.clientes.get(p.codigo); if (!c) return;
       if (est !== 'Todas' && p.estado !== est) return;
       if (zona && p.zona !== zona) return;
       if (tipoRuta && p.tipoRuta !== tipoRuta) return;
+      if (tipoCli && c.tipoCliente !== tipoCli) return;
+      if (ant === 'si' && !c.antiguo) return;
+      if (ant === 'no' && c.antiguo) return;
       if (q && !(R.norm(c.nombre).includes(q) || R.norm(p.codigo).includes(q))) return;
       rows.push({ p, c });
     });
@@ -196,9 +226,10 @@
     $('tabla').querySelector('tbody').innerHTML = rows.map(({ p, c }) => {
       const hist = ultimos3(p.codigo).map((h) => `${fmtF(h.fecha)}${h.tipo ? ' (' + esc(h.tipo) + ')' : ''}`).join('<br>');
       const done = p.estado === 'Realizado';
-      return `<tr class="${done ? 'done' : 'pend'}${S.sel === p.codigo ? ' sel' : ''}" data-cod="${esc(p.codigo)}">
+      return `<tr class="${done ? 'done' : 'pend'}${c.antiguo ? ' ant' : ''}${S.sel === p.codigo ? ' sel' : ''}" data-cod="${esc(p.codigo)}">
         <td>${esc(p.codigo)}</td>
-        <td><b>${esc(c.nombre)}</b>${p.obs ? `<div class="obs">${esc(p.obs)}</div>` : ''}</td>
+        <td><b>${esc(c.nombre)}</b>${c.antiguo ? ' <span class="tag ant">Antiguo</span>' : ''}${p.obs ? `<div class="obs">${esc(p.obs)}</div>` : ''}</td>
+        <td>${esc(c.tipoCliente)}</td>
         <td>${esc(p.zona)}</td><td>${esc(p.tipoRuta)}</td><td>${p.numRuta}</td><td>${p.orden}</td>
         <td>${esc(p.tipoMant)}</td>
         <td>${fmtF(p.fechaProgramada)}</td>
@@ -212,12 +243,21 @@
   }
 
   /* ---------------- Mapa ---------------- */
+  const COLOR_ANTIGUO = '#7b1fa2'; // violeta: cliente "antiguo" (quedo sin cumplir del ciclo anterior) todavia pendiente
   let map, capa, marcadores = new Map(), rutas = new Map(); // rutas: "tipoRuta|numRuta" -> { polyline, marcadores:[codigo,...], bounds }
   function initMapa() {
     map = L.map('mapa').setView([-34.6, -58.44], 11);
     L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(map);
     capa = L.layerGroup().addTo(map);
     map.on('zoomend', actualizarEtiquetas);
+    const leyenda = L.control({ position: 'bottomleft' });
+    leyenda.onAdd = () => {
+      const d = L.DomUtil.create('div', 'leyenda');
+      d.innerHTML = [['#d32f2f', 'Pendiente'], [COLOR_ANTIGUO, 'Pendiente antiguo'], ['#2e7d32', 'Realizado']]
+        .map(([c, t]) => `<div><i style="background:${c}"></i>${t}</div>`).join('');
+      return d;
+    };
+    leyenda.addTo(map);
   }
   function actualizarEtiquetas() {
     const mostrar = map.getZoom() >= 14;
@@ -233,10 +273,10 @@
     const permanente = map.getZoom() >= 14;
     rows.forEach(({ p, c }) => {
       const done = p.estado === 'Realizado';
-      const color = done ? '#2e7d32' : '#d32f2f';
+      const color = done ? '#2e7d32' : c.antiguo ? COLOR_ANTIGUO : '#d32f2f';
       const m = L.circleMarker([c.y, c.x], { radius: 7, color: '#fff', weight: 1.5, fillColor: color, fillOpacity: 0.95 }).addTo(capa);
       m.bindTooltip(esc(c.nombre), { permanent: permanente, direction: 'top', className: 'nombre', offset: [0, -4] });
-      m.bindPopup(`<b>${esc(c.nombre)}</b><br>${esc(p.codigo)}<br>${esc(p.tipoRuta)} ${p.numRuta} · orden ${p.orden} · ${esc(p.zona)}<br>${esc(p.tipoMant)} · ${fmtF(p.fechaProgramada)}<br>${esc(c.diasCerrados ? 'Cerrado: ' + c.diasCerrados : '')}<br>${esc(c.horario ? 'Horario: ' + c.horario : '')}<br>${p.obs ? '<b>' + esc(p.obs) + '</b><br>' : ''}` +
+      m.bindPopup(`<b>${esc(c.nombre)}</b>${c.antiguo ? ' <b style="color:' + COLOR_ANTIGUO + '">(Antiguo)</b>' : ''}<br>${esc(p.codigo)} · ${esc(c.tipoCliente)}<br>${esc(p.tipoRuta)} ${p.numRuta} · orden ${p.orden} · ${esc(p.zona)}<br>${esc(p.tipoMant)} · ${fmtF(p.fechaProgramada)}<br>${esc(c.diasCerrados ? 'Cerrado: ' + c.diasCerrados : '')}<br>${esc(c.horario ? 'Horario: ' + c.horario : '')}<br>${p.obs ? '<b>' + esc(p.obs) + '</b><br>' : ''}` +
         (done ? `<b style="color:#2e7d32">Realizado ${fmtF(p.fechaRealizado)}</b>` : `<button data-cumplir="${esc(p.codigo)}">Cumplir</button>`));
       m.on('click', () => seleccionar(p.codigo, false));
       marcadores.set(p.codigo, m);
@@ -252,7 +292,7 @@
       if (pts.length > 1) polyline = L.polyline(pts, { color: r.tipo === 'A pie' ? '#1565c0' : '#ef6c00', weight: 2, opacity: 0.6, dashArray: r.tipo === 'A pie' ? '4 4' : null }).addTo(capa);
       rutas.set(k, { polyline, codigos: r.codigos, bounds: pts });
     });
-    if (bounds.length && (primeraVez || $('fBuscar').value || $('fEstado').value !== 'Todas' || $('fZona').value || $('fTipoRuta').value)) {
+    if (bounds.length && (primeraVez || $('fBuscar').value || $('fEstado').value !== 'Todas' || $('fZona').value || $('fTipoRuta').value || $('fTipoCliente').value || $('fAntiguo').value)) {
       map.fitBounds(bounds, { padding: [30, 30], maxZoom: 15 }); primeraVez = false;
     }
     resaltarRuta(S.selRuta);
@@ -323,12 +363,12 @@
   /* ---------------- Exportacion ---------------- */
   function exportar() {
     if (!S.pedidos.length) { alert('No hay rutas para exportar.'); return; }
-    const head = ['ID', 'Latitud', 'Longitud', 'Nombre del cliente', 'Tipo de ruta', 'Número de ruta', 'Tipo de mantenimiento',
+    const head = ['ID', 'Latitud', 'Longitud', 'Nombre del cliente', 'Tipo de cliente', 'Antiguo', 'Tipo de ruta', 'Número de ruta', 'Tipo de mantenimiento',
       'Fecha últ. mant. 1', 'Tipo últ. mant. 1', 'Fecha últ. mant. 2', 'Tipo últ. mant. 2', 'Fecha últ. mant. 3', 'Tipo últ. mant. 3',
       'Días cerrados', 'Horario', 'Zona', 'Orden en ruta', 'Fecha programada', 'Estado', 'Fecha realizado', 'Observaciones'];
     const rows = filtradosTodos().map(({ p, c }) => {
       const h = ultimos3(p.codigo);
-      return [p.codigo, c.y, c.x, c.nombre, p.tipoRuta, p.numRuta, p.tipoMant,
+      return [p.codigo, c.y, c.x, c.nombre, c.tipoCliente, c.antiguo ? 'Sí' : '', p.tipoRuta, p.numRuta, p.tipoMant,
         ...[0, 1, 2].flatMap((i) => [h[i] ? fmtF(h[i].fecha) : '', h[i] ? h[i].tipo : '']),
         c.diasCerrados, c.horario, p.zona, p.orden, fmtF(p.fechaProgramada), p.estado, fmtF(p.fechaRealizado), p.obs];
     });
@@ -341,7 +381,7 @@
     .sort((a, b) => a.p.numRuta - b.p.numRuta || (a.p.tipoRuta === b.p.tipoRuta ? 0 : a.p.tipoRuta === 'A pie' ? -1 : 1) || a.p.orden - b.p.orden);
 
   /* ---------------- Configuracion ---------------- */
-  const CAMPOS = { cInicio: ['cicloInicio'], cLat: ['centro', 'lat'], cLon: ['centro', 'lon'], cWalk: ['walkMaxM'], cVel: ['velocidadKmh'], cJornada: ['jornadaMin'], cExp: ['minExpress'], cProf: ['minProfundo'], cObj: ['diasObjetivo'], cTol: ['tolerancia'], cPrimera: ['tipoPrimeraVez'], cPPie: ['profundosPorRutaAPie'], cPVan: ['profundosPorRutaCamioneta'] };
+  const CAMPOS = { cInicio: ['cicloInicio'], cLat: ['centro', 'lat'], cLon: ['centro', 'lon'], cWalk: ['walkMaxM'], cVel: ['velocidadKmh'], cJornada: ['jornadaMin'], cExp: ['minExpress'], cProf: ['minProfundo'], cObj: ['diasObjetivo'], cOff: ['diasProfundoOffice'], cTol: ['tolerancia'], cPrimera: ['tipoPrimeraVez'], cPPie: ['profundosPorRutaAPie'], cPVan: ['profundosPorRutaCamioneta'] };
   const leer = (o, path) => path.reduce((a, k) => (a == null ? a : a[k]), o);
   function abrirConfig() {
     const cfg = Object.assign({}, R.DEFAULTS, getCfg()); cfg.centro = Object.assign({}, R.DEFAULTS.centro, getCfg().centro);
@@ -349,7 +389,7 @@
     $('dlgConfig').showModal();
   }
   function guardarConfig() {
-    const cfg = { centro: {} };
+    const cfg = { centro: {}, _v: 2 };
     Object.entries(CAMPOS).forEach(([id, path]) => {
       const raw = $(id).value; if (raw === '') return;
       const v = ['cicloInicio', 'tipoPrimeraVez'].includes(path[0]) ? raw : Number(raw);
@@ -369,11 +409,12 @@
       await recalcular();
     });
     $('btnCiclo').onclick = () => conEspera($('btnCiclo'), async () => {
-      const DIAS_RETENER_HISTORIAL = 180;
-      if (!confirm(`Esto borra todos los clientes y los pedidos del ciclo actual. Del historial se conservan los últimos ${DIAS_RETENER_HISTORIAL} días (por si algún cliente vuelve a aparecer en el próximo Excel), el resto se borra. No se puede deshacer. ¿Cerrar el ciclo?`)) return;
+      const DIAS_RETENER_HISTORIAL = 365;
+      const pendientes = [...new Set(S.pedidos.filter((p) => p.estado === 'Pendiente').map((p) => p.codigo))];
+      if (!confirm(`Esto borra los pedidos del ciclo actual y todos los clientes, salvo los ${pendientes.length} con mantenimiento pendiente: esos se conservan y quedan marcados como "Antiguos" para el ciclo siguiente. Del historial se conservan los últimos ${DIAS_RETENER_HISTORIAL} días, el resto se borra. No se puede deshacer. ¿Cerrar el ciclo?`)) return;
       const corte = R.addDays(hoy(), -DIAS_RETENER_HISTORIAL);
-      await DB.clearPedidos(); await DB.clearClientes(); await DB.podarHistorial(corte); await cargar(); mostrarAvisos([]); S.sel = null; S.selRuta = null;
-      toast(`Ciclo cerrado. Importá el Excel nuevo para cargar los clientes del ciclo siguiente (se conservó su historial de los últimos ${DIAS_RETENER_HISTORIAL} días).`);
+      await DB.cerrarCiclo(pendientes); await DB.podarHistorial(corte); await cargar(); mostrarAvisos([]); S.sel = null; S.selRuta = null;
+      toast(`Ciclo cerrado. ${pendientes.length} clientes quedaron como Antiguos. Importá el Excel nuevo para cargar los clientes del ciclo siguiente (se conservó el historial de los últimos ${DIAS_RETENER_HISTORIAL} días).`, 6000);
     });
     $('btnConfig').onclick = abrirConfig;
     $('cfgCancelar').onclick = () => $('dlgConfig').close();
@@ -381,7 +422,7 @@
     $('formConfig').onsubmit = guardarConfig;
     $('cumplirCancelar').onclick = () => $('dlgCumplir').close();
     $('formCumplir').onsubmit = () => { confirmarCumplir().catch((e) => alert('Error: ' + e.message)); };
-    ['fBuscar', 'fEstado', 'fZona', 'fTipoRuta'].forEach((id) => $(id).addEventListener('input', render));
+    ['fBuscar', 'fEstado', 'fZona', 'fTipoRuta', 'fTipoCliente', 'fAntiguo'].forEach((id) => $(id).addEventListener('input', render));
     $('viewSeg').onclick = (e) => {
       const b = e.target.closest('button'); if (!b) return;
       S.vista = b.dataset.v; $('main').className = S.vista;

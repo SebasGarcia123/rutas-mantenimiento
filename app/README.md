@@ -17,4 +17,5 @@ Sin configurar Supabase funciona en **modo local** (datos solo en ese navegador)
 - `clientes`: datos del Excel.
 - `historial`: mantenimientos realizados (se usan los últimos 3 por cliente).
 - `mantenimientos`: pedidos del ciclo actual.
-- "Cerrar ciclo" borra todos los pedidos del ciclo y, del historial, los mantenimientos de hace más de 180 días (se conservan los últimos ~6 meses para no perder el criterio Express/Profundo de los clientes que se repiten). Los clientes no se tocan.
+- "Cerrar ciclo" borra todos los pedidos del ciclo y todos los clientes, salvo los que quedaron con el mantenimiento pendiente: esos se conservan marcados como **Antiguos** (filtro propio y color violeta en el mapa). Del historial se borran los mantenimientos de hace más de 365 días (se conserva el último año para no perder el criterio Express/Profundo de los clientes que se repiten).
+- Tipo de cliente (columna del Excel con Hielogic / Office / AQA; el resto se toma como AQA) y frecuencia, con ciclo de 3 meses: **Hielogic** Profundo en cada ciclo; **Office** Profundo cada 6 meses (si su último Profundo fue en el ciclo anterior no se genera pedido); **AQA** una visita por ciclo alternando Express y Profundo.

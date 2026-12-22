@@ -45,6 +45,13 @@ th { position: sticky; top: 0; background: var(--panel); text-align: left; paddi
 td { padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
 tr.pend td { background: var(--red-bg); }
 tr.done td { background: var(--green-bg); }
+tr.pend.ant td { background: #f3e5f5; }
+tr.pend.ant .estado { color: #7b1fa2; }
+.tag { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 99px; background: var(--line); color: var(--muted); vertical-align: middle; }
+.tag.ant { background: #7b1fa2; color: #fff; }
+@media (prefers-color-scheme: dark) { tr.pend.ant td { background: #2f1b36; } tr.pend.ant .estado { color: #d9a3e8; } }
+.leyenda { background: rgba(255,255,255,.92); color: #1c2330; padding: 6px 10px; border-radius: 8px; font-size: 12px; line-height: 1.6; box-shadow: 0 1px 4px rgba(0,0,0,.3); }
+.leyenda i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; vertical-align: -1px; }
 tr.sel td { outline: 2px solid var(--accent); outline-offset: -2px; }
 tbody tr { cursor: pointer; }
 .estado { font-weight: 600; white-space: nowrap; }

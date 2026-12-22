@@ -126,7 +126,8 @@
     jornadaMin: 480,
     minExpress: 30,
     minProfundo: 60,
-    diasObjetivo: 60,
+    diasObjetivo: 90,          // un ciclo = 3 meses
+    diasProfundoOffice: 180,   // Office: Profundo cada 6 meses (no se genera si el ultimo Profundo es de hace menos de 180 - diasObjetivo/2 dias)
     tolerancia: 7,
     tipoPrimeraVez: 'Profundo',
     cicloInicio: null,         // 'YYYY-MM-DD'
@@ -175,20 +176,30 @@
     return set;
   }
 
-  /* ---------- Tipo de mantenimiento: ciclo 2 express + 1 profundo ---------- */
-  function tipoSiguiente(histCompleto, cfg) {
-    // una "Instalacion" sirve como fecha de referencia (objetivo de 60 dias) pero no es un mantenimiento hecho
-    const hist = (histCompleto || []).filter((h) => !norm(h.tipo).startsWith('instal'));
-    if (!hist.length) return cfg.tipoPrimeraVez;
-    const t = hist.map((h) => norm(h.tipo)); // de la mas reciente a la mas vieja; '' = tipo desconocido (p. ej. ULT. MANT del Excel)
-    // Ciclo: Profundo, Express, Express, Profundo... Si hay un Profundo conocido, las visitas posteriores (aunque su tipo
-    // no se conozca) ocupan los lugares siguientes del ciclo: 0 o 1 visitas despues -> Express, 2 -> Profundo.
-    const iP = t.findIndex((x) => x.startsWith('prof'));
-    if (iP >= 0) return iP % 3 === 2 ? 'Profundo' : 'Express';
-    // sin ningun Profundo conocido: dos Express seguidos, o tres visitas sin Profundo, indican que toca Profundo
-    if (t[0].startsWith('exp') && t[1] && t[1].startsWith('exp')) return 'Profundo';
-    return hist.length >= 3 ? 'Profundo' : 'Express';
+  /* ---------- Tipo de cliente y de mantenimiento ---------- */
+  // Tipos de cliente (columna "tipo" del Excel): Hielogic y Office se reconocen por nombre; cualquier otro valor
+  // (AQA, "Venta con fee", vacio, etc.) es AQA.
+  function normTipoCliente(v) {
+    const t = norm(v).replace(/[^a-z]/g, '');
+    return t.startsWith('hielo') ? 'Hielogic' : t.startsWith('office') ? 'Office' : 'AQA';
   }
+  // Frecuencia segun tipo de cliente (ciclo de 3 meses):
+  //  - Hielogic: Profundo en cada ciclo.
+  //  - Office:   Profundo cada 6 meses (en el ciclo siguiente a un Profundo no se genera; ver generar).
+  //  - AQA:      se alternan Express y Profundo, una visita por ciclo.
+  function tipoSiguiente(histCompleto, cfg, tipoCliente) {
+    if (normTipoCliente(tipoCliente) !== 'AQA') return 'Profundo';
+    // una "Instalacion" sirve como fecha de referencia (objetivo) pero no es un mantenimiento hecho
+    const hist = (histCompleto || []).filter((h) => !norm(h.tipo).startsWith('instal'));
+    const t = hist.map((h) => norm(h.tipo)); // de la mas reciente a la mas vieja; '' = tipo desconocido (p. ej. ULT. MANT del Excel)
+    const i = t.findIndex((x) => /^(prof|exp)/.test(x));
+    if (i < 0) return cfg.tipoPrimeraVez;
+    const ultimo = t[i].startsWith('prof') ? 'Profundo' : 'Express';
+    // las visitas posteriores de tipo desconocido tambien fueron alternando: i + 1 cambios desde la ultima de tipo conocido
+    const cambios = (i + 1) % 2 === 1;
+    return cambios ? (ultimo === 'Profundo' ? 'Express' : 'Profundo') : ultimo;
+  }
+  const ultimoProfundo = (hist) => (hist || []).filter((h) => norm(h.tipo).startsWith('prof')).sort((a, b) => (a.fecha < b.fecha ? 1 : -1))[0] || null;
 
   /* ---------- Preparacion ---------- */
   function prepararClientes(clientes, cfg) {
@@ -196,18 +207,24 @@
       const lat = Number(c.y), lon = Number(c.x);
       const dist = haversineKm(cfg.centro, { lat, lon });
       const bearing = bearingDeg(cfg.centro, { lat, lon });
-      const hist = (c.historial || []).slice().sort((a, b) => (a.fecha < b.fecha ? 1 : -1)).slice(0, 3);
-      const objetivo = hist.length ? addDays(hist[0].fecha, cfg.diasObjetivo) : null;
+      const hist = (c.historial || []).slice().sort((a, b) => (a.fecha < b.fecha ? 1 : -1)).slice(0, 6);
+      const tipoCliente = normTipoCliente(c.tipoCliente);
+      // Office: proximo Profundo a los 6 meses del ultimo Profundo conocido; el resto, un ciclo despues de la ultima visita
+      const pOff = tipoCliente === 'Office' && !c.inhabilitado ? ultimoProfundo(hist) : null;
+      const diasObj = pOff ? cfg.diasProfundoOffice : cfg.diasObjetivo;
+      const base = pOff ? pOff.fecha : hist.length ? hist[0].fecha : null;
+      const objetivo = base ? addDays(base, diasObj) : null;
       return {
         codigo: c.codigo, nombre: c.nombre, x: lon, y: lat, lat, lon, dist, bearing, zona: null,
         diasCerrados: c.diasCerrados || '', horario: c.horario || '',
         cerrados: parseDiasCerrados(c.diasCerrados),
         historial: hist,
         inhabilitado: !!c.inhabilitado,
-        // tipo deducible: inhabilitado (siempre Express) o historial con al menos un mantenimiento de tipo conocido
-        tipoDeterminado: !!c.inhabilitado || hist.some((h) => /^(prof|exp)/.test(norm(h.tipo))),
+        tipoCliente, diasObj,
+        // tipo deducible: inhabilitado (siempre Express), Hielogic / Office (siempre Profundo) o AQA con historial de tipo conocido
+        tipoDeterminado: !!c.inhabilitado || tipoCliente !== 'AQA' || hist.some((h) => /^(prof|exp)/.test(norm(h.tipo))),
         // cliente inhabilitado (estado de deuda): el mantenimiento que se genera es siempre Express
-        tipoMant: c.inhabilitado ? 'Express' : tipoSiguiente(hist, cfg),
+        tipoMant: c.inhabilitado ? 'Express' : tipoSiguiente(hist, cfg, tipoCliente),
         objetivo
       };
     });
@@ -521,8 +538,20 @@
     if (!cfg.cicloInicio) cfg.cicloInicio = dateToIso(new Date());
     const avisos = [];
 
-    const clientes = prepararClientes(clientesIn, cfg);
-    if (!clientes.length) return { pedidos: [], resumen: { total: 0 }, avisos };
+    // Office: Profundo cada 6 meses. Si el ultimo Profundo es del ciclo anterior (hace menos de
+    // diasProfundoOffice - diasObjetivo/2 dias) todavia no le toca y no se genera pedido en este ciclo.
+    const umbralOffice = cfg.diasProfundoOffice - cfg.diasObjetivo / 2;
+    const omitidos = [];
+    const entrada = clientesIn.filter((c) => {
+      if (normTipoCliente(c.tipoCliente) !== 'Office' || c.inhabilitado) return true;
+      const p = ultimoProfundo(c.historial);
+      if (p && diffDays(cfg.cicloInicio, p.fecha) < umbralOffice) { omitidos.push(c.codigo); return false; }
+      return true;
+    });
+    if (omitidos.length) avisos.push(`${omitidos.length} clientes Office sin pedido en este ciclo: su último Profundo fue hace menos de ${umbralOffice} días (les toca cada ${cfg.diasProfundoOffice}).`);
+
+    const clientes = prepararClientes(entrada, cfg);
+    if (!clientes.length) return { pedidos: [], resumen: { total: 0, omitidos: omitidos.length }, avisos, omitidos };
 
     // 1) primero las rutas a pie, 2) con el resto, camioneta
     const pie = rutasAPie(clientes, cfg);
@@ -635,7 +664,7 @@
           if (c.cerrados.has(diaSemana(d.fecha))) obs.push('Cliente cerrado el dia programado');
           if (c.objetivo) {
             const desvio = diffDays(d.fecha, c.objetivo);
-            if (Math.abs(desvio) > cfg.tolerancia) obs.push(`Fuera de ventana (${desvio > 0 ? '+' : ''}${desvio} dias vs. objetivo de ${cfg.diasObjetivo})`);
+            if (Math.abs(desvio) > cfg.tolerancia) obs.push(`Fuera de ventana (${desvio > 0 ? '+' : ''}${desvio} dias vs. objetivo de ${c.diasObj})`);
           }
           if (r.excede) obs.push('Ruta excede la jornada');
           if (tipoRuta === 'Camioneta' && r.clientes.length < cfg.vanMin) obs.push('Ruta corta (<' + cfg.vanMin + ' clientes)');
@@ -653,14 +682,15 @@
       rutasAPie: pie.rutas.length,
       rutasCamioneta: dias.filter((d) => d.van).length,
       dias: dias.length,
+      omitidos: omitidos.length,
       porZona: ZONAS.reduce((o, z) => { o[z] = pedidos.filter((p) => p.zona === z).length; return o; }, {}),
       conObservaciones: pedidos.filter((p) => p.obs).length
     };
     if (resumen.conObservaciones) avisos.push(`${resumen.conObservaciones} pedidos con observaciones (ver columna Observaciones).`);
-    return { pedidos, resumen, avisos, cfg };
+    return { pedidos, resumen, avisos, cfg, omitidos };
   }
 
-  const api = { DEFAULTS, ZONAS, generar, haversineKm, tipoSiguiente, parseDiasCerrados, addDays, diffDays, diaSemana, dateToIso, prepararClientes, norm };
+  const api = { DEFAULTS, ZONAS, generar, haversineKm, tipoSiguiente, normTipoCliente, parseDiasCerrados, addDays, diffDays, diaSemana, dateToIso, prepararClientes, norm };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Routing = api;
 })(typeof window !== 'undefined' ? window : globalThis);

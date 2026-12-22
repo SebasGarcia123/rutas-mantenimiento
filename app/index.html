@@ -50,6 +50,15 @@
       <option value="A pie">A pie</option>
       <option value="Camioneta">Camioneta</option>
     </select>
+    <select id="fTipoCliente">
+      <option value="">Todos los tipos de cliente</option>
+      <option>Hielogic</option><option>Office</option><option>AQA</option>
+    </select>
+    <select id="fAntiguo">
+      <option value="">Antiguos y nuevos</option>
+      <option value="si">Solo antiguos</option>
+      <option value="no">Solo del ciclo actual</option>
+    </select>
     <div class="seg" id="viewSeg">
       <button data-v="lista">Lista</button>
       <button data-v="ambas" class="on">Ambas</button>
@@ -64,7 +73,7 @@
     <div id="listaWrap" class="lista-wrap">
       <table id="tabla">
         <thead><tr>
-          <th>Código</th><th>Cliente</th><th>Zona</th><th>Ruta</th><th>N°</th><th>Ord.</th><th>Mantenimiento</th>
+          <th>Código</th><th>Cliente</th><th>Tipo</th><th>Zona</th><th>Ruta</th><th>N°</th><th>Ord.</th><th>Mantenimiento</th>
           <th>Fecha prog.</th><th>Últimos 3</th><th>Cerrado</th><th>Horario</th><th>Estado</th><th></th>
         </tr></thead>
         <tbody></tbody>
@@ -100,7 +109,8 @@
     <label>Jornada (min) <input type="number" id="cJornada"></label>
     <label>Minutos Express <input type="number" id="cExp"></label>
     <label>Minutos Profundo <input type="number" id="cProf"></label>
-    <label>Días objetivo entre visitas <input type="number" id="cObj"></label>
+    <label>Días objetivo entre visitas (ciclo) <input type="number" id="cObj"></label>
+    <label>Días entre Profundo de Office <input type="number" id="cOff"></label>
     <label>Tolerancia (± días) <input type="number" id="cTol"></label>
     <label>Profundos por ruta a pie (de 6, hasta tener historial) <input type="number" min="0" id="cPPie"></label>
     <label>Profundos por ruta en camioneta (hasta tener historial) <input type="number" min="0" id="cPVan"></label>
