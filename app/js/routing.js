@@ -220,6 +220,7 @@
         cerrados: parseDiasCerrados(c.diasCerrados),
         historial: hist,
         inhabilitado: !!c.inhabilitado,
+        antiguo: !!c.antiguo,
         tipoCliente, diasObj,
         // tipo deducible: inhabilitado (siempre Express), Hielogic / Office (siempre Profundo) o AQA con historial de tipo conocido
         tipoDeterminado: !!c.inhabilitado || tipoCliente !== 'AQA' || hist.some((h) => /^(prof|exp)/.test(norm(h.tipo))),
@@ -620,6 +621,7 @@
       const all = [...(d.walker ? d.walker.clientes : []), ...(d.van ? d.van.clientes : [])];
       d.clientes = all;
       const obj = all.filter((c) => c.objetivo).map((c) => diffDays(c.objetivo, cfg.cicloInicio));
+      d.nAntiguos = all.filter((c) => c.antiguo).length; // clientes que quedaron sin cumplir del ciclo anterior
       d.objetivoOffset = obj.length ? obj.reduce((s, x) => s + x, 0) / obj.length : null;
       d.cerrados = new Set();
       all.forEach((c) => c.cerrados.forEach((x) => d.cerrados.add(x)));
@@ -632,16 +634,22 @@
     const orden = [];
     let t = 0, zi = 0;
     while (orden.length < dias.length) {
+      // Prioridad a los dias con clientes "antiguos" (quedaron sin cumplir del ciclo anterior): mientras quede algun dia con
+      // antiguos en cualquier zona, se programan primero, rotando entre las zonas que los tienen.
+      const hayAntiguos = ZONAS.some((zz) => colas[zz].some((d) => d.nAntiguos > 0));
+      const sirve = (zz) => colas[zz].length && (!hayAntiguos || colas[zz].some((d) => d.nAntiguos > 0));
       let z = ZONAS[zi % ZONAS.length]; zi++;
       let guard = 0;
-      while (!colas[z].length && guard++ < ZONAS.length) { z = ZONAS[zi % ZONAS.length]; zi++; }
+      while (!sirve(z) && guard++ < ZONAS.length) { z = ZONAS[zi % ZONAS.length]; zi++; }
       const cola = colas[z];
       const fecha = fechas[t];
       const wd = diaSemana(fecha);
       const offsetHoy = diffDays(fecha, cfg.cicloInicio);
-      const urgentes = cola.filter((d) => d.objetivoOffset !== null && d.objetivoOffset <= offsetHoy + cfg.tolerancia)
+      const antiguos = cola.filter((d) => d.nAntiguos > 0)
+        .sort((a, b) => b.nAntiguos - a.nAntiguos || (a.objetivoOffset === null ? 1 : b.objetivoOffset === null ? -1 : a.objetivoOffset - b.objetivoOffset));
+      const urgentes = cola.filter((d) => !d.nAntiguos && d.objetivoOffset !== null && d.objetivoOffset <= offsetHoy + cfg.tolerancia)
         .sort((a, b) => a.objetivoOffset - b.objetivoOffset);
-      const candidatos = urgentes.concat(cola.filter((d) => !urgentes.includes(d)));
+      const candidatos = antiguos.concat(urgentes, cola.filter((d) => !antiguos.includes(d) && !urgentes.includes(d)));
       let elegido = candidatos.find((d) => !d.cerrados.has(wd));
       let conflicto = false;
       if (!elegido) { elegido = candidatos[0]; conflicto = true; }
