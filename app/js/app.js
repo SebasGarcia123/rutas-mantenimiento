@@ -330,11 +330,17 @@
 
   /* ---------------- Cumplir / deshacer ---------------- */
   let cumplirCod = null;
+  // fecha que se propone al cumplir: el dia habil anterior (lunes -> viernes; sabados y domingos no se cumplen)
+  const diaHabilAnterior = (iso) => {
+    let d = R.addDays(iso, -1);
+    while (R.diaSemana(d) === 0 || R.diaSemana(d) === 6) d = R.addDays(d, -1);
+    return d;
+  };
   function abrirCumplir(codigo) {
     const p = S.pedidos.find((x) => x.codigo === codigo), c = S.clientes.get(codigo);
     cumplirCod = codigo;
     $('cumplirTitulo').textContent = c ? c.nombre : codigo;
-    $('cumplirFecha').value = hoy();
+    $('cumplirFecha').value = diaHabilAnterior(hoy());
     $('cumplirTipo').value = p.tipoMant;
     $('dlgCumplir').showModal();
   }
